@@ -50,7 +50,9 @@ from sdr_tuner import __version__     # noqa: E402
 NAME = "SDR Servo Tuning Tool"
 BUNDLE_ID = "com.stimita.sdr-servo-tuning-tool"
 RELEASE = ROOT / "dist" / "release"
+SINGLE_FILE_RELEASE = ROOT / "dist" / "release-single-file"
 WORK = ROOT / "build" / "release"
+SINGLE_FILE_WORK = ROOT / "build" / "release-single-file"
 ICON_PNG = ROOT / "sdr_tuner" / "data" / "app_icon.png"
 ICON_ICNS = ROOT / "sdr_tuner" / "data" / "app_icon.icns"
 ICON_ICO = WORK / "app_icon.ico"
@@ -80,10 +82,11 @@ def icon_for(system):
     return None
 
 
-def pyinstaller_args(system, work=WORK, dist=RELEASE):
+def pyinstaller_args(system, work=WORK, dist=RELEASE, onefile=False):
     """The PyInstaller command line for this OS (a pure function: tests check it without building anything)."""
     sep = ";" if system == "Windows" else ":"
-    args = ["--noconfirm", "--clean", "--onedir", "--windowed", "--name", NAME,
+    mode = "--onefile" if onefile else "--onedir"
+    args = ["--noconfirm", "--clean", mode, "--windowed", "--name", NAME,
             "--workpath", str(work), "--distpath", str(dist), "--specpath", str(work),
             "--add-data", f"{DATA}{sep}sdr_tuner/data",
             "--collect-submodules", "can.interfaces",           # every python-can interface the Connection Type list offers
@@ -94,6 +97,9 @@ def pyinstaller_args(system, work=WORK, dist=RELEASE):
     icon = icon_for(system)
     if icon is not None:
         args += ["--icon", str(icon)]
+    if system == "Windows" and onefile:
+        icu = Path(os.environ["SystemRoot"]) / "System32" / "icuuc.dll"
+        args += ["--add-binary", f"{icu};."]
     if system == "macOS":
         args += ["--osx-bundle-identifier", BUNDLE_ID]
     return args + [str(ROOT / "main.py")]
@@ -137,17 +143,24 @@ def notarize(path, profile):
     subprocess.run(["xcrun", "stapler", "staple", str(path)], check=True)
 
 
-def build(system, identity="-"):
-    RELEASE.mkdir(parents=True, exist_ok=True)
-    for stale in (RELEASE / NAME, RELEASE / f"{NAME}.app"):
+def build(system, identity="-", onefile=False):
+    if onefile and system != "Windows":
+        raise ValueError("--onefile is currently supported for Windows builds only")
+    release = SINGLE_FILE_RELEASE if onefile else RELEASE
+    work = SINGLE_FILE_WORK if onefile else WORK
+    release.mkdir(parents=True, exist_ok=True)
+    if onefile:
+        (release / f"{NAME}.exe").unlink(missing_ok=True)
+    for stale in (release / NAME, release / f"{NAME}.app"):
         if stale.exists():
             shutil.rmtree(stale)
-    cmd = [sys.executable, "-m", "PyInstaller", *pyinstaller_args(system)]
+    cmd = [sys.executable, "-m", "PyInstaller",
+           *pyinstaller_args(system, work=work, dist=release, onefile=onefile)]
     print("$", " ".join(f'"{a}"' if " " in a else a for a in cmd[:4]), "...")
     subprocess.run(cmd, check=True, cwd=ROOT)
-    if system == "Windows":
+    if system == "Windows" and not onefile:
         shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "icuuc.dll",
-                     RELEASE / NAME / "_internal" / "icuuc.dll")
+                     release / NAME / "_internal" / "icuuc.dll")
     if system == "macOS":
         app = RELEASE / f"{NAME}.app"
         plist = app / "Contents" / "Info.plist"
@@ -160,7 +173,7 @@ def build(system, identity="-"):
         if shutil.which("codesign"):
             sign_app(app, identity)
         return app
-    return RELEASE / NAME
+    return release / f"{NAME}.exe" if onefile else release / NAME
 
 
 def package(system, arch, built):
@@ -178,6 +191,8 @@ def package(system, arch, built):
                         str(dmg)], check=True, capture_output=True)
         return dmg
     if system == "Windows":
+        if built.is_file():
+            return built
         archive = RELEASE / f"{stem}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
             for path in built.rglob("*"):
@@ -244,6 +259,7 @@ Terminal=false
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--no-installer", action="store_true", help="build the app folder/bundle only")
+    parser.add_argument("--onefile", action="store_true", help="Windows: build one standalone .exe")
     parser.add_argument("--identity", default="-", help='macOS: the "Developer ID Application: ..." identity to sign with '
                         "(default: ad hoc - opens only on the Mac that built it without a Gatekeeper dialog)")
     parser.add_argument("--notarize", metavar="PROFILE", help="macOS: notarise and staple with this notarytool keychain "
@@ -252,7 +268,9 @@ if __name__ == "__main__":
     system, arch = os_tag()
     if options.notarize and options.identity == "-":
         parser.error("--notarize needs a Developer ID --identity (Apple only notarises Developer ID-signed apps)")
-    built = build(system, options.identity)
+    if options.onefile and system != "Windows":
+        parser.error("--onefile is currently supported for Windows builds only")
+    built = build(system, options.identity, onefile=options.onefile)
     print(f"built {built.relative_to(ROOT)}")
     if system == "macOS" and options.notarize:
         notarize(built, options.notarize)

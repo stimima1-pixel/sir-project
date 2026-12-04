@@ -12,3 +12,4 @@ if __name__ == "__main__":
     relaunch_in_bundle_if_needed(Path(__file__).resolve())
     from sdr_tuner.app import main
     sys.exit(main())
+
